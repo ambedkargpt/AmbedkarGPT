@@ -402,6 +402,7 @@ def run_news_publish(context: PipelineContext) -> StageResult:
         source_name=context.channel.source_name,
         scope=context.channel.scope,
         region=context.channel.region,
+        skip_frozen=True,
     )
     return StageResult(
         "news_publish",
@@ -409,6 +410,7 @@ def run_news_publish(context: PipelineContext) -> StageResult:
         metrics={
             "inserted": stats.inserted,
             "updated": stats.updated,
+            "unchanged": stats.unchanged,
             "deduped_count": stats.deduped_count,
         },
     )
