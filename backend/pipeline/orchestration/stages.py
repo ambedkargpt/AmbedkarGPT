@@ -148,7 +148,7 @@ def run_ingestion(context: PipelineContext) -> StageResult:
         entries.append(entry)
         fetch.add_processed(processed_ids, processed_records, meta, url, channel.processed_json_path)
         # Polite delay to avoid YouTube IP rate-limiting
-        delay = random.uniform(10, 15)
+        delay = random.uniform(20, 40)
         print(f" Sleeping {delay:.1f}s before next fetch…")
         time.sleep(delay)
 

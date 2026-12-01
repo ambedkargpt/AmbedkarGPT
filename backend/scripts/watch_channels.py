@@ -63,9 +63,29 @@ CONFIG_DIR = ROOT / "backend" / "config" / "channels"
 
 # Only the party channels requested for the local watcher. Keep the national
 # and Madhya Pradesh feeds for BJP and Congress, plus Samajwadi.
+# Priority order, first to last: the BJP, then its UP channels (the Chief
+# Minister's included), then MP, then the opposition. A round stops at the first
+# channel YouTube refuses (see tick), so what is first here is what gets through.
 CHANNEL_ORDER = (
-    "bjp", "congress", "samajwadi", "congress_mp", "bjp_mp", "congress_up", "bjp_up",
+    "bjp", "bjp_up", "bjp_mp", "congress", "congress_up", "samajwadi", "congress_mp",
 )
+
+# Pacing: no more than this many videos are tried in any rolling hour, across
+# every channel. The pipeline also waits 20 to 40 s between requests.
+MAX_VIDEOS_PER_HOUR = int(os.getenv("WATCH_MAX_VIDEOS_PER_HOUR", "60"))
+
+# At night (India time) the channels post little, so each takes a bigger turn and the day's
+# backlog clears by morning. By day the configs' max_videos_per_run (3) holds.
+NIGHT_HOURS_IST = (23, 7)  # from 23:00 up to 07:00
+NIGHT_VIDEOS_PER_RUN = int(os.getenv("WATCH_NIGHT_VIDEOS_PER_RUN", "5"))
+
+
+def night_cap(now: datetime | None = None) -> int | None:
+    """The per-run cap to use now, or None for the channel's own."""
+    now = now or datetime.now(UTC)
+    hour = ((now.hour * 60 + now.minute + 330) // 60) % 24  # IST is UTC+5:30
+    start, end = NIGHT_HOURS_IST
+    return NIGHT_VIDEOS_PER_RUN if (hour >= start or hour < end) else None
 
 # A lock whose holder has not been heard from in this long is assumed dead. Long
 # enough to cover a full channel run, which is six to eight minutes.
@@ -308,9 +328,10 @@ def attempted_slice(pending: list[youtube_feed.Upload], payload: dict) -> list[y
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def run_channel(name: str) -> dict:
+def run_channel(name: str, cap: int | None = None) -> dict:
     """The same pipeline invocation that used to be typed by hand."""
     started = time.time()
+    extra = {"PIPELINE_MAX_VIDEOS_PER_RUN": str(cap)} if cap else {}
     proc = subprocess.run(
         [sys.executable, "-m", "backend.run_pipeline", "--channel", name, "--only-stage", "news_publish"],
         cwd=str(ROOT),
@@ -319,6 +340,9 @@ def run_channel(name: str) -> dict:
         encoding="utf-8",
         errors="replace",
         creationflags=_NO_WINDOW,
+        # The child writes to a pipe; on Windows that defaults to cp1252 and a
+        # title with ’ or an emoji crashes news_generation. Read above as utf-8.
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **extra},
     )
     if proc.returncode != 0:
         log(f"  {name}: pipeline exited {proc.returncode}")
@@ -347,12 +371,39 @@ def run_channel(name: str) -> dict:
 
 # ── One pass over every channel ─────────────────────────────────────────────
 
+def _tried_last_hour(state: dict) -> int:
+    """How many videos were tried in the past hour (and forget the older ones)."""
+    now = datetime.now(UTC)
+    kept = []
+    for stamp in state.get("tried", []):
+        try:
+            if (now - datetime.fromisoformat(stamp)).total_seconds() < 3600:
+                kept.append(stamp)
+        except ValueError:
+            continue
+    state["tried"] = kept
+    return len(kept)
+
+
+def _note_tried(state: dict, count: int) -> None:
+    stamp = datetime.now(UTC).isoformat()
+    state.setdefault("tried", []).extend([stamp] * count)
+
+
 def tick(names: list[str], *, max_attempts: int, dry_run: bool) -> int:
     """Returns the number of transcript refusals, which is the backoff signal."""
     state = load_state()
     ledger = state.setdefault("videos", {})
     cache = youtube_feed.load_id_cache(ID_CACHE_PATH)
     refusals = 0
+    # Fair turns: each channel takes only a few videos a round (max_videos_per_run), and each
+    # round starts one channel further along the list, so a channel with a long queue, or a round
+    # cut short by YouTube, never leaves the same channels waiting round after round.
+    turn = int(state.get("turn", 0) or 0)
+    if names and not dry_run:
+        start = turn % len(names)
+        names = names[start:] + names[:start]
+        state["turn"] = turn + 1
 
     with httpx.Client(timeout=25.0, follow_redirects=True) as client:
         for name in names:
@@ -375,10 +426,20 @@ def tick(names: list[str], *, max_attempts: int, dry_run: bool) -> int:
             if dry_run:
                 continue
 
+            if _tried_last_hour(state) >= MAX_VIDEOS_PER_HOUR:
+                log(f"  {name}: {MAX_VIDEOS_PER_HOUR} videos already tried this hour - waiting for the next round")
+                break
+
+            cap = night_cap()
+            if cap and payload.get("max_videos_per_run") and int(payload["max_videos_per_run"]) < cap:
+                payload = {**payload, "max_videos_per_run": cap}
+            else:
+                cap = None
             touch_lock()
-            metrics = run_channel(name)
+            metrics = run_channel(name, cap)
             touch_lock()
-            refusals += int((metrics.get("ingestion") or {}).get("transcript_failures", 0) or 0)
+            refused = int((metrics.get("ingestion") or {}).get("transcript_failures", 0) or 0)
+            refusals += refused
 
             # A run that fetched something has a master transcript the API does
             # not have. The API reads transcripts baked into its image, so
@@ -394,7 +455,9 @@ def tick(names: list[str], *, max_attempts: int, dry_run: bool) -> int:
             processed_ids = ingested.ids_from_file(_processed_path(payload))
             seen = ledger.setdefault(name, {})
 
-            for upload in attempted_slice(fresh, payload):
+            tried = attempted_slice(fresh, payload)
+            _note_tried(state, len(tried))
+            for upload in tried:
                 if upload.video_id in processed_ids:
                     seen.pop(upload.video_id, None)
                     continue
@@ -410,6 +473,12 @@ def tick(names: list[str], *, max_attempts: int, dry_run: bool) -> int:
             # and start the same failing videos over.
             state["last_tick"] = datetime.now(UTC).isoformat()
             save_state(state)
+
+            if refused:
+                # YouTube is refusing: the channels after this one would only be
+                # refused too, and every refusal is a mark against this address.
+                log(f"  {name}: refused by YouTube - the channels after it wait for the next round")
+                break
 
     youtube_feed.save_id_cache(ID_CACHE_PATH, cache)
     return refusals

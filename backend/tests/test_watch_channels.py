@@ -209,7 +209,7 @@ def _run_tick(watcher, tmp_path, monkeypatch, uploads, *, on_run, max_attempts=3
         watcher.youtube_feed, "recent_uploads", lambda channel_id, client=None: list(uploads)
     )
 
-    def _pipeline(name):
+    def _pipeline(name, cap=None):
         on_run(processed)
         return {"ingestion": {"transcript_failures": 0}, "publish": {"inserted": 0}}
 
@@ -286,6 +286,78 @@ def test_repeated_failures_eventually_stop_running_the_pipeline(watch_dir, monke
 
     # Three attempts, then it is left alone — not five runs, and not forever.
     assert len(runs) == 3
+
+
+def test_a_round_stops_at_the_first_channel_youtube_refuses(watch_dir, monkeypatch):
+    """The channels after it would only be refused too, each a mark against the address."""
+    watcher, tmp_path = watch_dir
+    processed = tmp_path / "processed.json"
+    processed.write_text("[]", encoding="utf-8")
+    for name in ("first", "second"):
+        _write_config(tmp_path, processed, name=name)
+        (tmp_path / "channels" / "testchannel.json").rename(tmp_path / "channels" / f"{name}.json")
+    monkeypatch.setattr(watcher, "ROOT", tmp_path.parent, raising=False)
+    monkeypatch.setattr(watcher, "_processed_path", lambda _p: processed)
+    monkeypatch.setattr(watcher, "feed_ids_for", lambda *a, **k: ["UCtest"])
+    monkeypatch.setattr(watcher.youtube_feed, "recent_uploads",
+                        lambda channel_id, client=None: [_upload("aaaaaaaaaaa", days_old=0.1)])
+    ran = []
+
+    def _pipeline(name, cap=None):
+        ran.append(name)
+        return {"ingestion": {"transcript_failures": 3}, "publish": {"inserted": 0}}
+
+    monkeypatch.setattr(watcher, "run_channel", _pipeline)
+    refusals = watcher.tick(["first", "second"], max_attempts=3, dry_run=False)
+
+    assert ran == ["first"]
+    assert refusals == 3
+
+
+def test_no_more_than_the_hourly_budget_of_videos_is_tried(watch_dir, monkeypatch):
+    watcher, tmp_path = watch_dir
+    monkeypatch.setattr(watcher, "MAX_VIDEOS_PER_HOUR", 2, raising=False)
+    runs = []
+    uploads = [_upload(f"{i:011d}", days_old=0.1) for i in range(3)]
+    monkeypatch.setattr(watcher, "RETRY_AFTER_SECONDS", 0, raising=False)
+    for _ in range(4):
+        _run_tick(watcher, tmp_path, monkeypatch, uploads, on_run=lambda _p: runs.append(1))
+    # The channel's cap is two videos a run, which uses the whole hour's budget: one run, then it waits.
+    assert len(runs) == 1
+
+
+def test_each_round_starts_one_channel_further_along(watch_dir, monkeypatch):
+    """Fair turns: the channel that went first last round goes last-but-one now."""
+    watcher, tmp_path = watch_dir
+    processed = tmp_path / "processed.json"
+    processed.write_text("[]", encoding="utf-8")
+    for name in ("a", "b", "c"):
+        _write_config(tmp_path, processed, name=name)
+        (tmp_path / "channels" / "testchannel.json").rename(tmp_path / "channels" / f"{name}.json")
+    monkeypatch.setattr(watcher, "ROOT", tmp_path.parent, raising=False)
+    monkeypatch.setattr(watcher, "_processed_path", lambda _p: processed)
+    monkeypatch.setattr(watcher, "feed_ids_for", lambda *a, **k: ["UCtest"])
+    monkeypatch.setattr(watcher, "RETRY_AFTER_SECONDS", 0, raising=False)
+    counter = iter(range(1000))
+    monkeypatch.setattr(watcher.youtube_feed, "recent_uploads",
+                        lambda channel_id, client=None: [_upload(f"v{next(counter):010d}", days_old=0.1)])
+    order = []
+
+    def _pipeline(name, cap=None):
+        order.append(name)
+        return {"ingestion": {"transcript_failures": 0}, "publish": {"inserted": 0}}
+
+    monkeypatch.setattr(watcher, "run_channel", _pipeline)
+    for _ in range(3):
+        watcher.tick(["a", "b", "c"], max_attempts=3, dry_run=False)
+    assert order == ["a", "b", "c", "b", "c", "a", "c", "a", "b"]
+
+
+def test_the_priority_order_puts_the_bjp_and_up_first():
+    import backend.scripts.watch_channels as watcher
+
+    assert watcher.CHANNEL_ORDER[:3] == ("bjp", "bjp_up", "bjp_mp")
+    assert set(watcher.CHANNEL_ORDER) == {"bjp", "bjp_up", "bjp_mp", "congress", "congress_up", "samajwadi", "congress_mp"}
 
 
 # ── The lock ────────────────────────────────────────────────────────────────
@@ -368,3 +440,25 @@ def test_standing_down_is_not_a_failure(lock, monkeypatch):
     monkeypatch.setattr(lock, "_process_alive", lambda _pid: True)
 
     assert lock.main(["--once"]) == 0
+
+
+def test_night_cap_is_five_from_eleven_at_night_to_seven_in_the_morning():
+    from datetime import UTC, datetime
+
+    from backend.scripts import watch_channels as wc
+
+    at = lambda h, m: datetime(2026, 12, 1, h, m, tzinfo=UTC)  # noqa: E731  (UTC; IST is +5:30)
+    assert wc.night_cap(at(17, 29)) is None   # 22:59 IST
+    assert wc.night_cap(at(17, 30)) == 5      # 23:00 IST
+    assert wc.night_cap(at(1, 29)) == 5       # 06:59 IST
+    assert wc.night_cap(at(1, 30)) is None    # 07:00 IST
+    assert wc.night_cap(at(9, 0)) is None     # 14:30 IST
+
+
+def test_pipeline_reads_the_night_cap(monkeypatch):
+    from backend.pipeline.orchestration.channel_config import _run_cap
+
+    monkeypatch.delenv("PIPELINE_MAX_VIDEOS_PER_RUN", raising=False)
+    assert _run_cap(3) == 3
+    monkeypatch.setenv("PIPELINE_MAX_VIDEOS_PER_RUN", "5")
+    assert _run_cap(3) == 5

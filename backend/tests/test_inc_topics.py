@@ -99,13 +99,13 @@ def test_a_failing_video_is_skipped_not_fatal():
     assert it.build_topic_rows(settings, [{"title": "t", "url": "u", "transcript": TRANSCRIPT}], client=Broken()) == []
 
 
-def test_the_congress_and_bjp_channels_use_the_topic_flow_and_others_do_not():
+def test_the_party_channels_use_the_topic_flow_and_others_do_not():
     from backend.pipeline.orchestration.channel_config import load_channel_config
 
-    for name in ("congress", "congress_mp", "congress_up", "bjp", "bjp_mp", "bjp_up"):
+    for name in ("congress", "congress_mp", "congress_up", "bjp", "bjp_mp", "bjp_up", "samajwadi"):
         assert load_channel_config(BACKEND, name).news_mode == "topics", name
     for path in (BACKEND / "config" / "channels").glob("*.json"):
-        if not path.stem.startswith(("congress", "bjp")):
+        if not path.stem.startswith(("congress", "bjp", "samajwadi")):
             assert load_channel_config(BACKEND, path.stem).news_mode != "topics", path.stem
 
 

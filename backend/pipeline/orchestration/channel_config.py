@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,12 @@ def _required(payload: dict[str, Any], key: str) -> str:
     if not value:
         raise ValueError(f"Missing required channel config key: {key}")
     return value
+
+
+def _run_cap(configured: int | None) -> int | None:
+    """The config's max_videos_per_run, unless the watcher set a night cap (watch_channels.night_cap)."""
+    raw = os.environ.get("PIPELINE_MAX_VIDEOS_PER_RUN", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else configured
 
 
 def _news_mode(value) -> str:
@@ -75,7 +82,7 @@ def load_channel_config(project_root: Path, channel: str) -> ChannelConfig:
         channel_slug=channel_slug,
         channel_urls=channel_urls,
         lookback_days=lookback_days,
-        max_videos_per_run=_opt_positive_int("max_videos_per_run"),
+        max_videos_per_run=_run_cap(_opt_positive_int("max_videos_per_run")),
         max_consecutive_transcript_failures=_opt_positive_int("max_consecutive_transcript_failures"),
         tenant_slug=str(payload.get("tenant_slug") or "general").strip().lower(),
         scope=(str(payload.get("scope") or "national").strip().lower()),
