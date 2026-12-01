@@ -179,6 +179,12 @@ def recent_uploads(channel_id: str, *, client: httpx.Client | None = None) -> li
             continue
         if when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
+        # Shorts are left out: the pipeline reads a channel's videos and streams
+        # tabs, never its shorts, so a Short in the feed was counted as new
+        # every round, retried and given up on without ever being fetched.
+        link = entry.find("atom:link[@rel='alternate']", _NS)
+        if link is not None and "/shorts/" in (link.get("href") or ""):
+            continue
         uploads.append(
             Upload(
                 video_id=video_id,
