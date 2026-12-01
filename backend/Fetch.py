@@ -280,6 +280,12 @@ def get_video_metadata(url: str) -> dict | None:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
+        # Only the title, date and length are wanted here. A stream that has just
+        # ended (post_live) or is scheduled has no downloadable format yet, and
+        # without this yt-dlp raises "Requested format is not available": the
+        # video was then dropped from the list unseen, never queued, and the
+        # watcher gave up on it after three rounds.
+        "ignore_no_formats_error": True,
         **_ytdlp_auth_opts(),
     }
     try:
