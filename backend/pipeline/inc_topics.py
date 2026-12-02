@@ -141,9 +141,14 @@ def extract_topics(*, client, model: str, system_msg: str, video_title: str, tra
         kwargs["max_tokens"] = 32000  # room for the thinking as well as the answer
     else:
         kwargs.update(temperature=0.4, max_tokens=8192, response_format={"type": "json_object"})
-    resp = client.chat.completions.create(**kwargs)
-    raw = resp.choices[0].message.content or ""
-    topics = parse_topics(raw, lines)
+    # A cut-off or malformed answer yields no topic; once the video is marked
+    # processed it is never offered again, so ask a second time before giving up.
+    for _ in range(2):
+        resp = client.chat.completions.create(**kwargs)
+        raw = resp.choices[0].message.content or ""
+        topics = parse_topics(raw, lines)
+        if topics:
+            break
     if not topics:
         _log.warning("inc topics: no usable topic for %r (answer %d chars)", video_title, len(raw))
     return topics
