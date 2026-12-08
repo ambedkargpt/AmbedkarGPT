@@ -159,9 +159,9 @@ def test_shipped_bundle_is_consistent():
     lr.load_bundle.cache_clear()
     b = lr.load_bundle()
     assert b is not None, "backend/semrag/data/passages.json.gz or embeddings.npz is missing"
-    assert sorted(set(b.volumes.tolist())) == [1, 2, 3]
-    assert len(b.ids) == len(set(b.ids)) == len(b.passages) == 3384
-    assert b.dimension == 768 and b.vectors.shape == (3384, 768)
+    assert sorted(set(b.volumes.tolist())) == [1, 2, 3, 4]
+    assert len(b.ids) == len(set(b.ids)) == len(b.passages) == 3882       # 1,320 + 1,324 + 740 + 498
+    assert b.dimension == 768 and b.vectors.shape == (3882, 768)
     assert np.allclose(np.linalg.norm(b.vectors, axis=1), 1.0, atol=5e-3)    # float16 rounding only
 
 

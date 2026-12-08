@@ -142,7 +142,7 @@ def test_health_route_reports_the_shipped_passages_and_ignores_memgraph(fake):
     local_retriever.load_bundle.cache_clear()
     res = _health_client().get("/api/v1/health/semrag")
     assert res.status_code == 200
-    assert res.json() == {"passages": 3384, "volumes": [1, 2, 3], "source": "bundle"}
+    assert res.json() == {"passages": 3882, "volumes": [1, 2, 3, 4], "source": "bundle"}
     assert fake.calls == []                       # and it did not try to reach Memgraph
 
 
