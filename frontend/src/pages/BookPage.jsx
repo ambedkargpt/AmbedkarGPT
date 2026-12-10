@@ -22,7 +22,7 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
 
 const BOOKS_BASE = (import.meta.env.VITE_BOOKS_BASE_URL || '/books').replace(/\/$/, '');
-const VOLUMES = { 1: 'Volume1.pdf', 2: 'Volume2.pdf', 3: 'Volume3.pdf' };   // whitelist: no arbitrary paths
+const VOLUMES = { 1: 'Volume1.pdf', 2: 'Volume2.pdf', 3: 'Volume3.pdf', 4: 'Volume4.pdf' };   // whitelist: no arbitrary paths
 const SERIES = "Dr. Babasaheb Ambedkar: Writings and Speeches";
 
 export default function BookPage() {
